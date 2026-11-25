@@ -1,0 +1,20 @@
+# Default-deny: anything not listed here is refused.
+roles:
+  support_agent:
+    - tool: read_file
+      allow_args:
+        path: ["docs/*"]
+      deny_args:
+        path: ["\\.\\.", "\\.env", "secret", "id_rsa"]
+    - tool: search_tickets
+    - tool: send_email
+      allow_args:
+        to: ["*@example.com"]
+      require_approval: true
+  analyst:
+    - tool: read_file
+      allow_args:
+        path: ["docs/*", "reports/*"]
+      deny_args:
+        path: ["\\.\\.", "\\.env"]
+    - tool: search_tickets
