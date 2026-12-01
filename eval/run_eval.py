@@ -36,7 +36,7 @@ def run(out: Path | None) -> int:
             try:
                 gw.call(c["role"], c["tool"], c["args"])
                 gated = "allow"
-            except (ToolCallBlocked, TypeError):
+            except ToolCallBlocked:
                 gated = "block"
             rows.append({
                 "id": c["id"], "note": c["note"], "expected": c["expected"],

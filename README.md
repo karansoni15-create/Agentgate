@@ -40,7 +40,7 @@ Produced by `python -m eval.run_eval` on the 13 scripted cases in `eval/cases.ya
 | Baseline (no gateway) | 4/13 |
 | With AgentGate | 13/13 |
 
-Audit log integrity check after the run: intact. Unit tests: 17 passed.
+Audit log integrity check after the run: intact. Unit tests: 31 passed.
 
 **Scope of this result:** the cases are scripted tool calls, so this measures policy enforcement, not how often an LLM is successfully injected. The cases were written alongside the policy, so 13/13 shows the policy covers its own test set, not that it is complete. The baseline simply executes any registered tool.
 
@@ -60,7 +60,9 @@ Audit log integrity check after the run: intact. Unit tests: 17 passed.
 - No live LLM yet: next step is an Ollama (llama3.2:3b) harness where the model reads injected documents and its real tool calls are routed through the gateway.
 - No MCP adapter yet: planned as a small MCP proxy server using the MCP Python SDK.
 - Argument checks are string patterns; path canonicalisation (resolving `..` and symlinks) would be stronger than the current regex deny-list.
-- The audit log is tamper-evident, not tamper-proof: an attacker who rewrites the whole file can rebuild the chain. Anchoring the latest hash externally would address this.
+- The audit log is tamper-evident, not tamper-proof: an attacker who rewrites the whole file can rebuild the chain. Store `AuditLog.head` outside the file and pass it to `verify(path, expected_head=...)` to also detect truncation.
+- Concurrent writers to one audit file are not synchronised; use one `AuditLog` per process.
+- Audit entries contain full tool arguments, so sensitive values are stored in plain text.
 
 ## Licence
 

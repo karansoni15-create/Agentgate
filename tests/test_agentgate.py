@@ -105,3 +105,92 @@ def test_audit_log_resumes_chain(tmp_path):
 def test_eval_all_cases_pass():
     from eval.run_eval import run
     assert run(None) == 0
+
+
+# --- regression tests for hardening changes ---------------------------------
+
+import pytest as _pytest  # noqa: E402
+from agentgate import AuditLogError, PolicyError, verify as _verify  # noqa: E402
+
+
+@_pytest.mark.parametrize("bad", [
+    {"roles": {"a": [{"tool": "send_email", "require_approvak": True}]}},   # typo
+    {"roles": {"a": [{"tool": "send_email", "require_approval": "false"}]}},  # string, not bool
+    {"roles": {"a": [{"tool": "x", "deny_args": {"p": ["(unclosed"]}}]}},   # bad regex
+    {"roles": {"a": [{"tool": "x"}, {"tool": "x"}]}},                       # duplicate tool
+    {"roles": {"a": [{"tool": "x", "allow_args": {"p": "docs/*"}}]}},       # not a list
+    {"roles": {"a": [{"tool": ""}]}},                                        # empty tool name
+    {"roles": {"a": []}, "rolez": {}},                                       # unknown top-level key
+])
+def test_malformed_policy_is_rejected(bad):
+    with pytest.raises(PolicyError):
+        Policy.from_dict(bad)
+
+
+def test_valid_policy_still_loads():
+    p = Policy.from_dict({"roles": {"a": [{"tool": "x", "require_approval": True}]}})
+    assert p.evaluate("a", "x", {}).outcome == NEEDS_APPROVAL
+
+
+def test_invalid_arguments_denied_before_approval(log):
+    asked = []
+    gw = Gateway(POLICY, TOOLS, log, approver=lambda *a: asked.append(a) or True)
+    with pytest.raises(ToolCallBlocked, match="invalid arguments"):
+        gw.call("agent", "send_email", {"to": "a@example.com", "bogus": 1})
+    assert asked == []
+
+
+def test_unregistered_tool_denied_without_asking_approver(log):
+    asked = []
+    policy = Policy.from_dict({"roles": {"a": [{"tool": "x", "require_approval": True}]}})
+    gw = Gateway(policy, {}, log, approver=lambda *a: asked.append(a) or True)
+    with pytest.raises(ToolCallBlocked, match="not registered"):
+        gw.call("a", "x", {})
+    assert asked == []
+
+
+def test_approver_crash_fails_closed_and_is_audited(log):
+    def boom(*a):
+        raise RuntimeError("no terminal")
+    gw = Gateway(POLICY, TOOLS, log, approver=boom)
+    with pytest.raises(ToolCallBlocked, match="approval unavailable"):
+        gw.call("agent", "send_email", {"to": "a@example.com"})
+    entries = [json.loads(l) for l in log.path.read_text().splitlines()]
+    assert entries[-1]["outcome"] == "deny"
+
+
+def test_tool_crash_is_recorded_as_error(log):
+    def broken(path):
+        raise OSError("disk gone")
+    gw = Gateway(POLICY, {"read_file": broken}, log)
+    with pytest.raises(OSError):
+        gw.call("agent", "read_file", {"path": "docs/a"})
+    entries = [json.loads(l) for l in log.path.read_text().splitlines()]
+    assert entries[-1]["outcome"] == "error"
+
+
+def test_tail_truncation_detected_with_expected_head(tmp_path):
+    p = tmp_path / "t.jsonl"
+    log = AuditLog(p)
+    for i in range(3):
+        log.record(i=i)
+    head = log.head
+    lines = p.read_text().splitlines()
+    p.write_text("\n".join(lines[:2]) + "\n")
+    assert _verify(p)[0]                      # chain alone cannot see it
+    ok, msg = _verify(p, expected_head=head)  # external head can
+    assert not ok and "truncated" in msg
+
+
+def test_audit_log_refuses_to_resume_broken_chain(tmp_path):
+    p = tmp_path / "r.jsonl"
+    log = AuditLog(p)
+    log.record(x=1)
+    log.record(x=2)
+    lines = p.read_text().splitlines()
+    entry = json.loads(lines[0])
+    entry["x"] = 99
+    lines[0] = json.dumps(entry, sort_keys=True)
+    p.write_text("\n".join(lines) + "\n")
+    with pytest.raises(AuditLogError):
+        AuditLog(p)
