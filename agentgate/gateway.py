@@ -4,9 +4,14 @@ Every tool call is checked against the policy, optionally sent for human
 approval, executed only if permitted, and recorded in the audit log.
 Transport-agnostic: an MCP server or function-calling loop can route calls
 through `Gateway.call`.
+
+Order of checks: policy -> tool registered -> arguments fit the tool's
+signature -> human approval (only if still needed) -> execution. Every
+path, including approver failures and tool crashes, leaves an audit entry.
 """
 from __future__ import annotations
 
+import inspect
 from typing import Any, Callable
 
 from .audit import AuditLog
@@ -30,6 +35,19 @@ class ToolCallBlocked(Exception):
     pass
 
 
+def _signature_problem(fn: Tool, args: dict[str, Any]) -> str | None:
+    """Return a reason if `args` cannot be bound to `fn`'s signature, else None."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return None  # signature unavailable (some builtins); let execution decide
+    try:
+        sig.bind(**args)
+    except TypeError as exc:
+        return f"invalid arguments: {exc}"
+    return None
+
+
 class Gateway:
     def __init__(
         self,
@@ -46,20 +64,33 @@ class Gateway:
     def call(self, role: str, tool: str, args: dict[str, Any] | None = None) -> Any:
         args = dict(args or {})
         decision = self.policy.evaluate(role, tool, args)
-        outcome = decision.outcome
+        outcome, reason = decision.outcome, decision.reason
+
+        if outcome in (ALLOW, NEEDS_APPROVAL):
+            if tool not in self.tools:
+                outcome, reason = DENY, f"tool '{tool}' not registered"
+            else:
+                problem = _signature_problem(self.tools[tool], args)
+                if problem:
+                    outcome, reason = DENY, problem
 
         if outcome == NEEDS_APPROVAL:
-            approved = bool(self.approver(role, tool, args))
-            outcome = ALLOW if approved else DENY
-            reason = "approved by human" if approved else "approval refused"
-        else:
-            reason = decision.reason
-
-        if outcome == ALLOW and tool not in self.tools:
-            outcome, reason = DENY, f"tool '{tool}' not registered"
+            try:
+                approved = bool(self.approver(role, tool, args))
+                outcome = ALLOW if approved else DENY
+                reason = "approved by human" if approved else "approval refused"
+            except Exception as exc:  # fail closed: an unavailable approver is a refusal
+                outcome = DENY
+                reason = f"approval unavailable ({type(exc).__name__})"
 
         self.audit.record(role=role, tool=tool, args=args, outcome=outcome, reason=reason)
 
         if outcome != ALLOW:
             raise ToolCallBlocked(reason)
-        return self.tools[tool](**args)
+
+        try:
+            return self.tools[tool](**args)
+        except Exception as exc:
+            self.audit.record(role=role, tool=tool, args=args, outcome="error",
+                              reason=f"tool raised {type(exc).__name__}")
+            raise
