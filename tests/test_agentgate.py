@@ -137,6 +137,8 @@ from agentgate import AuditLogError, PolicyError, verify as _verify  # noqa: E40
     {"roles": {"a": [{"tool": "x", "allow_args": {"p": "docs/*"}}]}},       # not a list
     {"roles": {"a": [{"tool": ""}]}},                                        # empty tool name
     {"roles": {"a": []}, "rolez": {}},                                       # unknown top-level key
+    {"roles": {"a": [{"tool": "x", "allow_args": {"p": ["t/{tennant}/*"]}}]}},  # typo'd placeholder
+    {"roles": {"a": [{"tool": "x", "deny_args": {"p": ["{tenant}"]}}]}},     # placeholder in a regex
 ])
 def test_malformed_policy_is_rejected(bad):
     with pytest.raises(PolicyError):
