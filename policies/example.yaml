@@ -1,12 +1,24 @@
 # Default-deny: anything not listed here is refused.
+#
+# `{tenant}` is filled in from the verified caller token when the rule is
+# evaluated, never from the call arguments, so a rule written once applies to
+# whichever tenant the caller actually belongs to. Record identifiers are
+# opaque, so they cannot be tenant-scoped by pattern: ownership of a record is
+# resolved at the data layer by the gateway's `resource_owner` callback.
 roles:
   support_agent:
     - tool: read_file
       allow_args:
-        path: ["docs/*"]
+        path: ["tenants/{tenant}/docs/*"]
       deny_args:
         path: ["\\.\\.", "\\.env", "secret", "id_rsa"]
     - tool: search_tickets
+    - tool: read_record
+      allow_args:
+        record_id: ["rec-*"]
+    - tool: update_record
+      allow_args:
+        record_id: ["rec-*"]
     - tool: send_email
       allow_args:
         to: ["*@example.com"]
@@ -14,7 +26,10 @@ roles:
   analyst:
     - tool: read_file
       allow_args:
-        path: ["docs/*", "reports/*"]
+        path: ["tenants/{tenant}/docs/*", "tenants/{tenant}/reports/*"]
       deny_args:
         path: ["\\.\\.", "\\.env"]
     - tool: search_tickets
+    - tool: read_record
+      allow_args:
+        record_id: ["rec-*"]

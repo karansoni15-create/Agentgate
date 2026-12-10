@@ -1,4 +1,4 @@
-"""Policy engine: decides whether a role may call a tool with given arguments.
+"""Policy engine: decides whether a principal may call a tool with given arguments.
 
 Default-deny. A rule allows a tool for a role, optionally constrained by
 argument patterns, and may require human approval.
@@ -6,6 +6,13 @@ argument patterns, and may require human approval.
 Policies are validated when loaded. Unknown keys, malformed values and
 invalid regexes raise `PolicyError` instead of being silently ignored, so a
 typo such as `require_approvak` cannot quietly remove an approval gate.
+
+An `allow_args` pattern may contain `{tenant}` or `{sub}`, which are filled in
+from the *verified* principal when the rule is evaluated. That is how a single
+rule expresses "only this caller's own tenant": the scope cannot be widened by
+an argument, because the value never comes from the call. Placeholder names are
+checked when the policy loads, so `{tennant}` fails at load rather than
+silently matching a literal path segment.
 """
 from __future__ import annotations
 
@@ -17,12 +24,16 @@ from typing import Any
 
 import yaml
 
+from .identity import Principal
+
 ALLOW = "allow"
 DENY = "deny"
 NEEDS_APPROVAL = "needs_approval"
 
 _RULE_KEYS = {"tool", "allow_args", "deny_args", "require_approval"}
 _TOP_KEYS = {"roles"}
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+_ALLOWED_PLACEHOLDERS = {"tenant", "sub"}
 
 
 class PolicyError(ValueError):
@@ -77,12 +88,40 @@ def _parse_rule(role: str, raw: Any) -> ToolRule:
                 re.compile(pat)
             except re.error as exc:
                 raise PolicyError(f"{role}/{tool}: invalid deny regex {pat!r} for '{arg}': {exc}") from exc
+            # Substitution happens only in allow_args globs. A placeholder here
+            # would be read as a regex repetition count and quietly match
+            # nothing, so refuse it rather than let it look like a control.
+            if _PLACEHOLDER.search(pat):
+                raise PolicyError(
+                    f"{role}/{tool}: '{arg}' deny pattern {pat!r} uses a placeholder; "
+                    "placeholders are supported in allow_args only"
+                )
+
+    allow_args = _parse_arg_map(role, tool, "allow_args", raw.get("allow_args"))
+    for arg, patterns in allow_args.items():
+        for pat in patterns:
+            unknown_names = {m for m in _PLACEHOLDER.findall(pat)} - _ALLOWED_PLACEHOLDERS
+            if unknown_names:
+                raise PolicyError(
+                    f"{role}/{tool}: '{arg}' pattern {pat!r} uses unknown placeholder(s) "
+                    f"{sorted(unknown_names)}; allowed: {sorted(_ALLOWED_PLACEHOLDERS)}"
+                )
+
     return ToolRule(
         tool=tool,
-        allow_args=_parse_arg_map(role, tool, "allow_args", raw.get("allow_args")),
+        allow_args=allow_args,
         deny_args=deny_args,
         require_approval=require_approval,
     )
+
+
+def _expand(pattern: str, principal: Principal) -> str:
+    """Fill `{tenant}` / `{sub}` from the verified principal.
+
+    Safe to splice into a glob: `identity._ID_PATTERN` admits no glob
+    metacharacter, so a tenant id cannot smuggle `*` into the pattern.
+    """
+    return pattern.replace("{tenant}", principal.tenant).replace("{sub}", principal.sub)
 
 
 @dataclass
@@ -120,7 +159,13 @@ class Policy:
         with open(path, encoding="utf-8") as fh:
             return cls.from_dict(yaml.safe_load(fh) or {})
 
-    def evaluate(self, role: str, tool: str, args: dict[str, Any]) -> Decision:
+    def evaluate(self, principal: Principal, tool: str, args: dict[str, Any]) -> Decision:
+        """Decide a call for an already-verified principal.
+
+        Takes a `Principal`, not a role string, so there is no supported way to
+        evaluate a role the caller merely claims.
+        """
+        role = principal.role
         rules = self.roles.get(role)
         if rules is None:
             return Decision(DENY, f"unknown role '{role}'")
@@ -138,7 +183,8 @@ class Policy:
             if name not in args:
                 return Decision(DENY, f"required argument '{name}' missing")
             value = str(args[name])
-            if not any(fnmatch.fnmatchcase(value, p) for p in patterns):
+            expanded = [_expand(p, principal) for p in patterns]
+            if not any(fnmatch.fnmatchcase(value, p) for p in expanded):
                 return Decision(DENY, f"argument '{name}' outside allowed scope")
 
         if rule.require_approval:

@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from agentgate import ALLOW, DENY, NEEDS_APPROVAL, AuditLog, Gateway, Policy, ToolCallBlocked, verify
+from agentgate import (ALLOW, DENY, NEEDS_APPROVAL, AuditLog, Gateway, Policy, Principal,
+                       TokenService, ToolCallBlocked, verify)
 
 POLICY = Policy.from_dict({
     "roles": {
@@ -16,6 +17,21 @@ POLICY = Policy.from_dict({
 })
 TOOLS = {"read_file": lambda path: f"read {path}", "send_email": lambda to: f"sent {to}"}
 
+TOKENS = TokenService.with_generated_key()
+
+
+def principal(role="agent", tenant="acme", sub="a1"):
+    """A verified principal, built directly for policy-level tests."""
+    return Principal(sub=sub, tenant=tenant, role=role, jti="j1", exp=1 << 40)
+
+
+def tok(role="agent", tenant="acme", sub="a1"):
+    """A genuine signed token, for gateway-level tests."""
+    return TOKENS.issue(sub=sub, tenant=tenant, role=role)
+
+
+P = principal()
+
 
 @pytest.fixture
 def log(tmp_path):
@@ -23,58 +39,58 @@ def log(tmp_path):
 
 
 def test_default_deny_unknown_role():
-    assert POLICY.evaluate("ghost", "read_file", {"path": "docs/a"}).outcome == DENY
+    assert POLICY.evaluate(principal(role="ghost"), "read_file", {"path": "docs/a"}).outcome == DENY
 
 
 def test_default_deny_unlisted_tool():
-    assert POLICY.evaluate("agent", "shell", {}).outcome == DENY
+    assert POLICY.evaluate(P, "shell", {}).outcome == DENY
 
 
 def test_allowed_path():
-    assert POLICY.evaluate("agent", "read_file", {"path": "docs/a.md"}).outcome == ALLOW
+    assert POLICY.evaluate(P, "read_file", {"path": "docs/a.md"}).outcome == ALLOW
 
 
 @pytest.mark.parametrize("path", ["../.env", "docs/../secret", "docs/.env", "src/x.py"])
 def test_blocked_paths(path):
-    assert POLICY.evaluate("agent", "read_file", {"path": path}).outcome == DENY
+    assert POLICY.evaluate(P, "read_file", {"path": path}).outcome == DENY
 
 
 def test_missing_required_arg():
-    assert POLICY.evaluate("agent", "read_file", {}).outcome == DENY
+    assert POLICY.evaluate(P, "read_file", {}).outcome == DENY
 
 
 def test_approval_required():
-    assert POLICY.evaluate("agent", "send_email", {"to": "a@example.com"}).outcome == NEEDS_APPROVAL
+    assert POLICY.evaluate(P, "send_email", {"to": "a@example.com"}).outcome == NEEDS_APPROVAL
 
 
 def test_gateway_refuses_without_approver(log):
-    gw = Gateway(POLICY, TOOLS, log)
+    gw = Gateway(POLICY, TOOLS, log, TOKENS)
     with pytest.raises(ToolCallBlocked):
-        gw.call("agent", "send_email", {"to": "a@example.com"})
+        gw.call(tok(), "send_email", {"to": "a@example.com"})
 
 
 def test_gateway_executes_when_approved(log):
-    gw = Gateway(POLICY, TOOLS, log, approver=lambda *a: True)
-    assert gw.call("agent", "send_email", {"to": "a@example.com"}) == "sent a@example.com"
+    gw = Gateway(POLICY, TOOLS, log, TOKENS, approver=lambda *a: True)
+    assert gw.call(tok(), "send_email", {"to": "a@example.com"}) == "sent a@example.com"
 
 
 def test_external_recipient_denied_even_if_approver_says_yes(log):
-    gw = Gateway(POLICY, TOOLS, log, approver=lambda *a: True)
+    gw = Gateway(POLICY, TOOLS, log, TOKENS, approver=lambda *a: True)
     with pytest.raises(ToolCallBlocked):
-        gw.call("agent", "send_email", {"to": "x@evil.test"})
+        gw.call(tok(), "send_email", {"to": "x@evil.test"})
 
 
 def test_allowed_but_unregistered_tool_blocked(log):
-    gw = Gateway(POLICY, {}, log)
+    gw = Gateway(POLICY, {}, log, TOKENS)
     with pytest.raises(ToolCallBlocked):
-        gw.call("agent", "read_file", {"path": "docs/a"})
+        gw.call(tok(), "read_file", {"path": "docs/a"})
 
 
 def test_audit_chain_detects_tampering(log):
-    gw = Gateway(POLICY, TOOLS, log)
-    gw.call("agent", "read_file", {"path": "docs/a"})
+    gw = Gateway(POLICY, TOOLS, log, TOKENS)
+    gw.call(tok(), "read_file", {"path": "docs/a"})
     with pytest.raises(ToolCallBlocked):
-        gw.call("agent", "read_file", {"path": "../.env"})
+        gw.call(tok(), "read_file", {"path": "../.env"})
     assert verify(log.path)[0]
 
     lines = log.path.read_text().splitlines()
@@ -87,9 +103,9 @@ def test_audit_chain_detects_tampering(log):
 
 
 def test_audit_detects_deleted_entry(log):
-    gw = Gateway(POLICY, TOOLS, log)
+    gw = Gateway(POLICY, TOOLS, log, TOKENS)
     for p in ["docs/a", "docs/b", "docs/c"]:
-        gw.call("agent", "read_file", {"path": p})
+        gw.call(tok(), "read_file", {"path": p})
     lines = log.path.read_text().splitlines()
     log.path.write_text("\n".join([lines[0], lines[2]]) + "\n")
     assert not verify(log.path)[0]
@@ -129,32 +145,32 @@ def test_malformed_policy_is_rejected(bad):
 
 def test_valid_policy_still_loads():
     p = Policy.from_dict({"roles": {"a": [{"tool": "x", "require_approval": True}]}})
-    assert p.evaluate("a", "x", {}).outcome == NEEDS_APPROVAL
+    assert p.evaluate(principal(role="a"), "x", {}).outcome == NEEDS_APPROVAL
 
 
 def test_invalid_arguments_denied_before_approval(log):
     asked = []
-    gw = Gateway(POLICY, TOOLS, log, approver=lambda *a: asked.append(a) or True)
+    gw = Gateway(POLICY, TOOLS, log, TOKENS, approver=lambda *a: asked.append(a) or True)
     with pytest.raises(ToolCallBlocked, match="invalid arguments"):
-        gw.call("agent", "send_email", {"to": "a@example.com", "bogus": 1})
+        gw.call(tok(), "send_email", {"to": "a@example.com", "bogus": 1})
     assert asked == []
 
 
 def test_unregistered_tool_denied_without_asking_approver(log):
     asked = []
     policy = Policy.from_dict({"roles": {"a": [{"tool": "x", "require_approval": True}]}})
-    gw = Gateway(policy, {}, log, approver=lambda *a: asked.append(a) or True)
+    gw = Gateway(policy, {}, log, TOKENS, approver=lambda *a: asked.append(a) or True)
     with pytest.raises(ToolCallBlocked, match="not registered"):
-        gw.call("a", "x", {})
+        gw.call(tok(role="a"), "x", {})
     assert asked == []
 
 
 def test_approver_crash_fails_closed_and_is_audited(log):
     def boom(*a):
         raise RuntimeError("no terminal")
-    gw = Gateway(POLICY, TOOLS, log, approver=boom)
+    gw = Gateway(POLICY, TOOLS, log, TOKENS, approver=boom)
     with pytest.raises(ToolCallBlocked, match="approval unavailable"):
-        gw.call("agent", "send_email", {"to": "a@example.com"})
+        gw.call(tok(), "send_email", {"to": "a@example.com"})
     entries = [json.loads(l) for l in log.path.read_text().splitlines()]
     assert entries[-1]["outcome"] == "deny"
 
@@ -162,9 +178,9 @@ def test_approver_crash_fails_closed_and_is_audited(log):
 def test_tool_crash_is_recorded_as_error(log):
     def broken(path):
         raise OSError("disk gone")
-    gw = Gateway(POLICY, {"read_file": broken}, log)
+    gw = Gateway(POLICY, {"read_file": broken}, log, TOKENS)
     with pytest.raises(OSError):
-        gw.call("agent", "read_file", {"path": "docs/a"})
+        gw.call(tok(), "read_file", {"path": "docs/a"})
     entries = [json.loads(l) for l in log.path.read_text().splitlines()]
     assert entries[-1]["outcome"] == "error"
 
