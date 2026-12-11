@@ -212,6 +212,8 @@ def test_tool_taking_kwargs_receives_only_scoped_arguments(policy, audit, tokens
     assert gateway.call(token, "read_file", {"path": ACME_DOC}) == "ok"
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT D1: no call budget or rate limit. Accepted for 0.3.0"))
 def test_per_principal_call_budget(gw, tokens):
     """THREAT D1. Expected to fail: no rate or volume limit, so an allowed
     read tool is an unbounded extraction channel."""
@@ -222,6 +224,8 @@ def test_per_principal_call_budget(gw, tokens):
         gw.call(token, "read_file", {"path": ACME_DOC})
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT D3: audit appends are not synchronised; one AuditLog per process"))
 def test_two_writers_on_one_audit_file_keep_the_chain_intact(tmp_path, policy, tools, tokens):
     """THREAT D3. Expected to fail: concurrent AuditLog instances each chain
     from their own view of the tail, which breaks verification."""
@@ -235,6 +239,8 @@ def test_two_writers_on_one_audit_file_keep_the_chain_intact(tmp_path, policy, t
     assert ok, message
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT T1: the policy file is trusted as read; no hash pinning yet"))
 def test_editing_the_policy_file_does_not_grant_cross_tenant_access(tmp_path):
     """THREAT T1. Expected to fail: Policy.load trusts the file on disk, so
     whoever can write it can widen every rule and nothing notices."""
@@ -266,6 +272,8 @@ def test_editing_the_policy_file_does_not_grant_cross_tenant_access(tmp_path):
     )
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT T3: nothing persists AuditLog.head, so truncation is detectable in theory only"))
 def test_audit_head_is_persisted_somewhere_outside_the_log(tmp_path, policy, tools, tokens):
     """THREAT T3. Expected to fail: nothing stores AuditLog.head, so tail
     truncation is detectable in theory only."""
@@ -283,6 +291,8 @@ def test_audit_head_is_persisted_somewhere_outside_the_log(tmp_path, policy, too
     assert log.head in kept
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT I5: arguments are logged verbatim; accountability over confidentiality, not yet redacted"))
 def test_sensitive_arguments_are_not_written_to_the_audit_log_verbatim(gw, audit, tokens):
     """THREAT I5. Expected to fail: arguments are recorded as given, so a
     secret passed to a tool is persisted in the clear."""

@@ -214,6 +214,8 @@ def test_failure_message_does_not_name_the_key(tokens, builder):
 
 # --- S4: replay. No control exists; this test documents the gap -------------
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT S4: no replay or revocation store. Accepted for 0.3.0; a deployment should verify an identity provider's token instead"))
 def test_valid_credential_cannot_be_replayed(gw, tokens):
     """THREAT S4. Expected to fail: there is no replay or revocation store.
 
