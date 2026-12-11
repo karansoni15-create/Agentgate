@@ -33,6 +33,7 @@ NEEDS_APPROVAL = "needs_approval"
 _RULE_KEYS = {"tool", "allow_args", "deny_args", "require_approval"}
 _TOP_KEYS = {"roles"}
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+MAX_PATH_SEGMENTS = 64
 _ALLOWED_PLACEHOLDERS = {"tenant", "sub"}
 
 
@@ -115,6 +116,43 @@ def _parse_rule(role: str, raw: Any) -> ToolRule:
     )
 
 
+def _match_parts(value: list[str], pattern: list[str]) -> bool:
+    if not pattern:
+        return not value
+    head, rest = pattern[0], pattern[1:]
+    if head == "**":
+        if _match_parts(value, rest):
+            return True
+        return bool(value) and _match_parts(value[1:], pattern)
+    if not value:
+        return False
+    segment = value[0]
+    if not segment:
+        if head != "":
+            return False
+    elif not fnmatch.fnmatchcase(segment, head):
+        return False
+    return _match_parts(value[1:], rest)
+
+
+def matches(value: str, pattern: str) -> bool:
+    """Glob match in which `*` and `?` never cross a `/`.
+
+    `fnmatch` treats `/` as an ordinary character, so `tenants/acme/docs/*`
+    would also match `tenants/acme/docs/archive/2019/private/keys.pem`: an
+    operator writing a one-level scope would silently grant a whole subtree.
+    Matching segment by segment makes `docs/*` mean exactly one segment, and
+    `**` the explicit, visible way to ask for a subtree.
+
+    Values with no `/` behave exactly as before, so patterns such as
+    `*@example.com` and `rec-*` are unaffected.
+    """
+    value_parts = value.split("/")
+    if len(value_parts) > MAX_PATH_SEGMENTS:
+        return False  # also bounds the `**` backtracking below
+    return _match_parts(value_parts, pattern.split("/"))
+
+
 def _expand(pattern: str, principal: Principal) -> str:
     """Fill `{tenant}` / `{sub}` from the verified principal.
 
@@ -184,7 +222,7 @@ class Policy:
                 return Decision(DENY, f"required argument '{name}' missing")
             value = str(args[name])
             expanded = [_expand(p, principal) for p in patterns]
-            if not any(fnmatch.fnmatchcase(value, p) for p in expanded):
+            if not any(matches(value, p) for p in expanded):
                 return Decision(DENY, f"argument '{name}' outside allowed scope")
 
         if rule.require_approval:

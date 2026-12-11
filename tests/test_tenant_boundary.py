@@ -147,10 +147,26 @@ def test_audit_records_who_acted_for_which_tenant(gw, audit, tokens):
 # until the gap is closed; each names its threat id.
 
 def test_allow_pattern_does_not_span_path_separators(policy):
-    """THREAT I4. Expected to fail: fnmatch '*' crosses '/', so 'reports/*'
-    grants the whole subtree, not one segment."""
+    """THREAT I4. A one-level scope must not grant a whole subtree."""
     deep = "tenants/acme/reports/archive/2019/private/keys.pem"
     assert policy.evaluate(principal(role="analyst"), "read_file", {"path": deep}).outcome == DENY
+
+
+def test_subtree_access_has_to_be_asked_for_explicitly():
+    """THREAT I4. '**' is the visible way to grant a subtree."""
+    policy = Policy.from_dict({"roles": {"analyst": [
+        {"tool": "read_file", "allow_args": {"path": ["tenants/{tenant}/reports/**"]}},
+    ]}})
+    deep = "tenants/acme/reports/archive/2019/q3.md"
+    assert policy.evaluate(principal(role="analyst"), "read_file", {"path": deep}).outcome == ALLOW
+    other = "tenants/globex/reports/archive/2019/q3.md"
+    assert policy.evaluate(principal(role="analyst"), "read_file", {"path": other}).outcome == DENY
+
+
+def test_absurdly_deep_path_is_refused(policy):
+    """THREAT D2/I4. Bounds the matcher's work on hostile input."""
+    deep = "tenants/acme/docs/" + "/".join(["x"] * 200)
+    assert policy.evaluate(principal(), "read_file", {"path": deep}).outcome == DENY
 
 
 def test_symlink_out_of_the_allowed_prefix_is_refused(tmp_path, policy, audit, tokens):
