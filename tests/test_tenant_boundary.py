@@ -195,8 +195,9 @@ def test_symlink_out_of_the_allowed_prefix_is_refused(tmp_path, policy, audit, t
 
 
 def test_tool_taking_kwargs_receives_only_scoped_arguments(policy, audit, tokens, owner):
-    """THREAT E6. Expected to fail: a **kwargs tool binds anything, and only
-    arguments named in allow_args are scoped."""
+    """THREAT E6. A **kwargs tool binds any keyword, so an argument matching no
+    declared parameter is refused outright: not passed through, and not quietly
+    dropped, which would leave the audit log describing a different call."""
     seen = {}
 
     def read_file(path, **kwargs):
@@ -205,8 +206,10 @@ def test_tool_taking_kwargs_receives_only_scoped_arguments(policy, audit, tokens
 
     gateway = Gateway(policy, {"read_file": read_file}, audit, tokens, resource_owner=owner)
     token = tokens.issue(sub="a1", tenant="acme", role="support_agent")
-    gateway.call(token, "read_file", {"path": ACME_DOC, "as_tenant": "globex", "raw": True})
+    with pytest.raises(ToolCallBlocked, match="not declared by the tool"):
+        gateway.call(token, "read_file", {"path": ACME_DOC, "as_tenant": "globex", "raw": True})
     assert seen == {}
+    assert gateway.call(token, "read_file", {"path": ACME_DOC}) == "ok"
 
 
 def test_per_principal_call_budget(gw, tokens):

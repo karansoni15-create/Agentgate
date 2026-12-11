@@ -51,11 +51,26 @@ class ToolCallBlocked(Exception):
 
 
 def _signature_problem(fn: Tool, args: dict[str, Any]) -> str | None:
-    """Return a reason if `args` cannot be bound to `fn`'s signature, else None."""
+    """Return a reason if `args` cannot be bound to `fn`'s signature, else None.
+
+    A tool declaring `**kwargs` binds any keyword at all, so a successful bind
+    is not evidence that an argument was expected, and only the arguments a
+    policy rule names are scoped. Arguments matching no declared parameter are
+    therefore refused outright, rather than passed through (the tool decides
+    what the policy would not) or quietly dropped (the audit log would record
+    a call that is not the one the gateway made).
+    """
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return None  # signature unavailable (some builtins); let execution decide
+    declared = {
+        name for name, param in sig.parameters.items()
+        if param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    undeclared = sorted(set(args) - declared)
+    if undeclared:
+        return f"invalid arguments: {undeclared} not declared by the tool"
     try:
         sig.bind(**args)
     except TypeError as exc:
