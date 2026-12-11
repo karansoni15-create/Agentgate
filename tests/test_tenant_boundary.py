@@ -169,8 +169,11 @@ def test_absurdly_deep_path_is_refused(policy):
     assert policy.evaluate(principal(), "read_file", {"path": deep}).outcome == DENY
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "THREAT I4: paths are matched, not canonicalised, so a symlink out of the "
+    "allowed prefix is followed. Skipped on hosts that refuse to create one"))
 def test_symlink_out_of_the_allowed_prefix_is_refused(tmp_path, policy, audit, tokens):
-    """THREAT I4. Expected to fail: paths are pattern-matched, not canonicalised."""
+    """THREAT I4. The allow pattern matches the link's name, not its target."""
     root = tmp_path / "tenants" / "acme" / "docs"
     root.mkdir(parents=True)
     secret = tmp_path / "tenants" / "globex" / "docs" / "secret.md"
