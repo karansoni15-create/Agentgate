@@ -93,7 +93,9 @@ python -m eval.run_eval --out reports/eval.csv
 ## Results
 
 Run on commit `4c0e6be`, Python 3.14.0 on Windows 11. CI runs the same two
-commands on Python 3.12 on `ubuntu-latest`.
+commands on Python 3.12 on `ubuntu-latest`, where the symlink case can run:
+**92 passed, 7 xfailed, 0 skipped, 0 failed**, and the same eval figures
+([run 48790380562](https://github.com/karansoni15-create/Agentgate/actions/runs/48790380562)).
 
 `python -m pytest -q` — 99 tests collected:
 
@@ -101,7 +103,7 @@ commands on Python 3.12 on `ubuntu-latest`.
 |---|---|---|
 | passed | 92 | |
 | xfailed | 6 | accepted gaps: S4, T1, T3, I5, D1, D3 |
-| skipped | 1 | symlink escape (I4); this host will not create a symlink, so the case is marked xfail for hosts that will |
+| skipped | 1 | symlink escape (I4); Windows will not create a symlink without the privilege. On the Linux runner it runs and is xfailed, which is the seventh xfail there |
 | failed | 0 | |
 
 By file: `tests/test_agentgate.py` 33 passed; `tests/test_identity_boundary.py`
