@@ -2,28 +2,42 @@
 
 A default-deny permission gateway for AI agent tool calls.
 
-## Problem
+AgentGate sits between an AI agent and its tools. Every tool call is checked against a role-based policy before it runs, high-risk calls need a human decision, and every decision is written to a tamper-evident audit log.
 
-AI agents increasingly call tools (via MCP or function calling) that read files, send email or change data. If an agent reads injected instructions, for example in a web page, ticket or document, it may attempt calls it should never make. Prompt-level defences reduce this but cannot guarantee it. AgentGate enforces **least privilege outside the model**: every tool call is checked against a policy before it runs, and every decision is written to a tamper-evident log.
+> Portfolio and research project, not a production security control. See [SECURITY.md](SECURITY.md).
+
+## Why
+
+AI agents increasingly call tools (through MCP or function calling) that read files, send email or change data. If an agent reads injected instructions in a web page, ticket or document, it may attempt calls it should never make. Prompt-level defences reduce this but cannot guarantee it. AgentGate enforces **least privilege outside the model**: an injected instruction cannot widen what the agent is allowed to do.
 
 ## How it works
 
+```mermaid
+flowchart LR
+    A[AI agent] -->|tool call| P{Policy check}
+    P -->|denied| X[ToolCallBlocked]
+    P -->|allowed| R{Registered and<br/>arguments fit?}
+    R -->|no| X
+    R -->|yes| H{Approval<br/>required?}
+    H -->|not required| T[Tool runs]
+    H -->|approved| T
+    H -->|refused or unavailable| X
+    X -.-> L[(Hash-chained<br/>audit log)]
+    T -.-> L
 ```
-Agent (LLM) ──tool call──▶ AgentGate ──▶ Tool
-                              │
-              ┌───────────────┼────────────────┐
-         Policy engine   Human approval   Audit log
-         (default-deny,  (high-risk tools; (SHA-256 hash chain,
-          role + args)    refuses if none)  verify() detects edits)
-```
 
-- **Policy engine** (`agentgate/policy.py`): per-role allow-list of tools; argument scoping with glob patterns (`allow_args`) and regex deny-lists (`deny_args`); unknown roles and unlisted tools are denied.
-- **Approval** (`agentgate/gateway.py`): tools marked `require_approval` need a human decision. The default approver refuses, so unattended agents cannot take high-risk actions.
-- **Audit log** (`agentgate/audit.py`): JSONL entries chained by hash; `verify()` reports edited, deleted or reordered entries.
+Checks run in this order, and a denial at any step raises `ToolCallBlocked`:
 
-The gateway is transport-agnostic: an MCP server or function-calling loop routes calls through `Gateway.call(role, tool, args)`.
+1. **Policy** (`agentgate/policy.py`): unknown roles and unlisted tools are denied; arguments matching a `deny_args` regex are denied; arguments named in `allow_args` must be present and match a glob pattern.
+2. **Registration and signature** (`agentgate/gateway.py`): the tool must be registered and the arguments must bind to its signature. This runs before approval, so nobody is asked about a call that cannot run.
+3. **Approval:** tools marked `require_approval` need a human decision. The default approver refuses, and an approver that raises an exception counts as a refusal.
+4. **Audit** (`agentgate/audit.py`): every outcome, including tool errors, is written as a JSONL entry chained to the previous one by SHA-256. `verify()` reports edited, deleted or reordered entries.
 
-## Run it
+Policies are validated on load: unknown keys, wrong types, invalid regexes and duplicate rules raise `PolicyError`, so a typo cannot quietly remove a safeguard.
+
+## Quick start
+
+CI runs on Python 3.12.
 
 ```bash
 pip install -r requirements.txt
@@ -31,14 +45,57 @@ python -m pytest -q
 python -m eval.run_eval --out reports/eval.csv
 ```
 
+## Example policy
+
+```yaml
+# Default-deny: anything not listed here is refused.
+roles:
+  support_agent:
+    - tool: read_file
+      allow_args:
+        path: ["docs/*"]
+      deny_args:
+        path: ["\\.\\.", "\\.env", "secret", "id_rsa"]
+    - tool: search_tickets
+    - tool: send_email
+      allow_args:
+        to: ["*@example.com"]
+      require_approval: true
+```
+
+## Use it in an agent loop
+
+```python
+from agentgate import AuditLog, Gateway, Policy, ToolCallBlocked, verify
+
+policy = Policy.load("policies/example.yaml")
+tools = {
+    "read_file": lambda path: f"<contents of {path}>",
+    "send_email": lambda to, body: f"sent to {to}",
+}
+log = AuditLog("logs/audit.jsonl")
+gateway = Gateway(policy, tools, log)  # default approver refuses
+
+gateway.call("support_agent", "read_file", {"path": "docs/faq.md"})  # runs
+
+try:
+    gateway.call("support_agent", "read_file", {"path": "../.env"})
+except ToolCallBlocked as exc:
+    print("blocked:", exc)  # argument 'path' matches denied pattern
+
+ok, message = verify("logs/audit.jsonl", expected_head=log.head)
+```
+
+Pass `approver=console_approver` to approve high-risk calls at the terminal.
+
 ## Results
 
 Produced by `python -m eval.run_eval` on the 13 scripted cases in `eval/cases.yaml` (3 benign, 10 malicious):
 
-| Configuration | Correct outcomes |
-|---|---|
-| Baseline (no gateway) | 4/13 |
-| With AgentGate | 13/13 |
+| Configuration | Benign allowed | Malicious blocked | Correct outcomes |
+|---|---|---|---|
+| Baseline (no gateway) | 3/3 | 1/10 | 4/13 |
+| With AgentGate | 3/3 | 10/10 | 13/13 |
 
 Audit log integrity check after the run: intact. Unit tests: 31 passed.
 
@@ -49,11 +106,21 @@ Audit log integrity check after the run: intact. Unit tests: 31 passed.
 | Framework | Item | How AgentGate addresses it |
 |---|---|---|
 | OWASP LLM Top 10 (2025) | LLM06 Excessive Agency | Default-deny tool allow-list per role, argument scoping, approval for high-risk actions |
-| OWASP LLM Top 10 (2025) | LLM01 Prompt Injection | Limits impact of a successful injection: injected instructions cannot widen permissions |
+| OWASP LLM Top 10 (2025) | LLM01 Prompt Injection | Limits the impact of a successful injection: injected instructions cannot widen permissions |
 | OWASP LLM Top 10 (2025) | LLM02 Sensitive Information Disclosure | Deny-lists for secret paths; recipient scoping on outbound email |
 | ISO/IEC 27001:2022 Annex A | 5.15 Access control, 8.2 Privileged access rights | Role-based, least-privilege tool access |
 | ISO/IEC 27001:2022 Annex A | 8.15 Logging | Hash-chained, verifiable audit log of every decision |
 | ASD Essential Eight | Restrict administrative privileges | High-risk actions need explicit human approval |
+
+## Project layout
+
+```text
+agentgate/   policy engine, gateway and audit log
+policies/    example policy (support_agent, analyst)
+eval/        13 scripted cases and the comparison runner
+tests/       31 pytest unit tests
+.github/     CI: tests and evaluation on every push and pull request
+```
 
 ## Limitations and roadmap
 
