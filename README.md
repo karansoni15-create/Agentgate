@@ -1,8 +1,15 @@
 # AgentGate
 
-A default-deny permission gateway for AI agent tool calls.
+## At a glance
 
-AgentGate sits between an AI agent and its tools. Every tool call is checked against a role-based policy before it runs, high-risk calls need a human decision, and every decision is written to a tamper-evident audit log.
+| | |
+|---|---|
+| **What it is** | A gateway that sits between an AI agent and its tools and checks every tool call against a policy before the tool runs. |
+| **Why it matters** | An agent that reads hidden instructions in a web page, ticket or document may try to read secrets or send email. AgentGate limits what the agent can do, whatever the model has been told. |
+| **How it works** | A default-deny policy per role decides which tools and arguments are allowed, high-risk tools need a human yes, and every decision goes into a hash-chained audit log that shows any later edits. |
+| **Run it** | `pip install -r requirements.txt` then `python -m pytest -q` and `python -m eval.run_eval --out reports/eval.csv` |
+| **Results** | Blocks 10 of 10 scripted malicious calls and allows 3 of 3 benign ones; with no gateway only 1 of 10 is blocked. 31 unit tests pass. |
+| **Limits** | Scripted tool calls only, with no live model or MCP adapter yet, and string-pattern argument checks. See [Limitations and roadmap](#limitations-and-roadmap). |
 
 > Portfolio and research project, not a production security control. See [SECURITY.md](SECURITY.md).
 
