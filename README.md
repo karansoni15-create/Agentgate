@@ -9,7 +9,7 @@
 | **How it works** | A default-deny policy per role decides which tools and arguments are allowed, high-risk tools need a human yes, and every decision goes into a hash-chained audit log that shows any later edits. |
 | **Run it** | `pip install -r requirements.txt` then `python -m pytest -q` and `python -m eval.run_eval --out reports/eval.csv` |
 | **Results** | Blocks 10 of 10 scripted malicious calls and allows 3 of 3 benign ones; with no gateway only 1 of 10 is blocked. 31 unit tests pass. |
-| **Limits** | Scripted tool calls only, with no live model or MCP adapter yet, and string-pattern argument checks. See [Limitations and roadmap](#limitations-and-roadmap). |
+| **Limits** | Scripted tool calls only, with no live model or MCP adapter yet, and string-pattern argument checks. See the [threat model](docs/threat-model.md) and [Limitations and roadmap](#limitations-and-roadmap). |
 
 > Portfolio and research project, not a production security control. See [SECURITY.md](SECURITY.md).
 
@@ -130,6 +130,8 @@ tests/       31 pytest unit tests
 ```
 
 ## Limitations and roadmap
+
+The [threat model](docs/threat-model.md) lists each threat to an agent's tool calls, the check that stops it, its OWASP Top 10 for LLM Applications item, and the gaps that remain.
 
 - No live LLM yet: next step is an Ollama (llama3.2:3b) harness where the model reads injected documents and its real tool calls are routed through the gateway.
 - No MCP adapter yet: planned as a small MCP proxy server using the MCP Python SDK.
