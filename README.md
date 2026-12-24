@@ -8,7 +8,7 @@
 | **Why it matters** | An agent that reads hidden instructions in a web page, ticket or document may try to read secrets or send email. AgentGate limits what the agent can do, whatever the model has been told. |
 | **How it works** | A default-deny policy per role decides which tools and arguments are allowed, high-risk tools need a human yes, and every decision goes into a hash-chained audit log that shows any later edits. |
 | **Run it** | `pip install -r requirements.txt` then `python -m pytest -q` and `python -m eval.run_eval --out reports/eval.csv` |
-| **Results** | Blocks 10 of 10 scripted malicious calls and allows 3 of 3 benign ones; with no gateway only 1 of 10 is blocked. 31 unit tests pass. |
+| **Results** | Blocks 10 of 10 scripted malicious calls and allows 3 of 3 benign ones; with no gateway only 1 of 10 is blocked. 43 unit tests pass. |
 | **Limits** | Scripted tool calls only, with no live model or MCP adapter yet, and string-pattern argument checks. See the [threat model](docs/threat-model.md) and [Limitations and roadmap](#limitations-and-roadmap). |
 
 > Portfolio and research project, not a production security control. See [SECURITY.md](SECURITY.md).
@@ -37,8 +37,9 @@ Checks run in this order, and a denial at any step raises `ToolCallBlocked`:
 
 1. **Policy** (`agentgate/policy.py`): unknown roles and unlisted tools are denied; arguments matching a `deny_args` regex are denied; arguments named in `allow_args` must be present and match a glob pattern.
 2. **Registration and signature** (`agentgate/gateway.py`): the tool must be registered and the arguments must bind to its signature. This runs before approval, so nobody is asked about a call that cannot run.
-3. **Approval:** tools marked `require_approval` need a human decision. The default approver refuses, and an approver that raises an exception counts as a refusal.
-4. **Audit** (`agentgate/audit.py`): every outcome, including tool errors, is written as a JSONL entry chained to the previous one by SHA-256. `verify()` reports edited, deleted or reordered entries.
+3. **Call limit:** a rule with `max_calls` lets that role run the tool at most that many times per gateway session. Only calls that were allowed to run count; `reset_call_counts()` starts a new session. Also checked before approval.
+4. **Approval:** tools marked `require_approval` need a human decision. The default approver refuses, and an approver that raises an exception counts as a refusal.
+5. **Audit** (`agentgate/audit.py`): every outcome, including tool errors, is written as a JSONL entry chained to the previous one by SHA-256. `verify()` reports edited, deleted or reordered entries.
 
 Policies are validated on load: unknown keys, wrong types, invalid regexes and duplicate rules raise `PolicyError`, so a typo cannot quietly remove a safeguard.
 
@@ -64,10 +65,12 @@ roles:
       deny_args:
         path: ["\\.\\.", "\\.env", "secret", "id_rsa"]
     - tool: search_tickets
+      max_calls: 50
     - tool: send_email
       allow_args:
         to: ["*@example.com"]
       require_approval: true
+      max_calls: 5
 ```
 
 ## Use it in an agent loop
@@ -104,7 +107,7 @@ Produced by `python -m eval.run_eval` on the 13 scripted cases in `eval/cases.ya
 | Baseline (no gateway) | 3/3 | 1/10 | 4/13 |
 | With AgentGate | 3/3 | 10/10 | 13/13 |
 
-Audit log integrity check after the run: intact. Unit tests: 31 passed.
+Audit log integrity check after the run: intact. Unit tests: 43 passed.
 
 **Scope of this result:** the cases are scripted tool calls, so this measures policy enforcement, not how often an LLM is successfully injected. The cases were written alongside the policy, so 13/13 shows the policy covers its own test set, not that it is complete. The baseline simply executes any registered tool.
 
@@ -125,7 +128,7 @@ Audit log integrity check after the run: intact. Unit tests: 31 passed.
 agentgate/   policy engine, gateway and audit log
 policies/    example policy (support_agent, analyst)
 eval/        13 scripted cases and the comparison runner
-tests/       31 pytest unit tests
+tests/       43 pytest unit tests
 .github/     CI: tests and evaluation on every push and pull request
 ```
 

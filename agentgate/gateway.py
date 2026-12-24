@@ -6,12 +6,18 @@ Transport-agnostic: an MCP server or function-calling loop can route calls
 through `Gateway.call`.
 
 Order of checks: policy -> tool registered -> arguments fit the tool's
-signature -> human approval (only if still needed) -> execution. Every
-path, including approver failures and tool crashes, leaves an audit entry.
+signature -> call limit -> human approval (only if still needed) ->
+execution. Every path, including approver failures and tool crashes, leaves
+an audit entry.
+
+A call limit (`max_calls` on a policy rule) counts the calls that were
+allowed to run for that role and tool since the gateway was created or
+`reset_call_counts()` was last called. Denied calls do not use up the limit.
 """
 from __future__ import annotations
 
 import inspect
+from collections import Counter
 from typing import Any, Callable
 
 from .audit import AuditLog
@@ -60,6 +66,15 @@ class Gateway:
         self.tools = tools
         self.audit = audit
         self.approver = approver
+        self._calls: Counter[tuple[str, str]] = Counter()
+
+    def reset_call_counts(self) -> None:
+        """Start a new session: forget how many times each tool has run."""
+        self._calls.clear()
+
+    def call_count(self, role: str, tool: str) -> int:
+        """How many calls of `tool` by `role` have run in this session."""
+        return self._calls[(role, tool)]
 
     def call(self, role: str, tool: str, args: dict[str, Any] | None = None) -> Any:
         args = dict(args or {})
@@ -73,6 +88,13 @@ class Gateway:
                 problem = _signature_problem(self.tools[tool], args)
                 if problem:
                     outcome, reason = DENY, problem
+
+        if outcome in (ALLOW, NEEDS_APPROVAL):
+            rule = self.policy.rule_for(role, tool)
+            limit = rule.max_calls if rule else None
+            if limit is not None and self._calls[(role, tool)] >= limit:
+                # checked before approval, so nobody is asked about a call that cannot run
+                outcome, reason = DENY, f"call limit reached ({limit} per session)"
 
         if outcome == NEEDS_APPROVAL:
             try:
@@ -88,6 +110,7 @@ class Gateway:
         if outcome != ALLOW:
             raise ToolCallBlocked(reason)
 
+        self._calls[(role, tool)] += 1
         try:
             return self.tools[tool](**args)
         except Exception as exc:
