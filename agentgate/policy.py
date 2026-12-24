@@ -1,7 +1,8 @@
 """Policy engine: decides whether a role may call a tool with given arguments.
 
 Default-deny. A rule allows a tool for a role, optionally constrained by
-argument patterns, and may require human approval.
+argument patterns, may require human approval, and may cap how many times
+the tool can run in one gateway session (`max_calls`).
 
 Policies are validated when loaded. Unknown keys, malformed values and
 invalid regexes raise `PolicyError` instead of being silently ignored, so a
@@ -21,7 +22,7 @@ ALLOW = "allow"
 DENY = "deny"
 NEEDS_APPROVAL = "needs_approval"
 
-_RULE_KEYS = {"tool", "allow_args", "deny_args", "require_approval"}
+_RULE_KEYS = {"tool", "allow_args", "deny_args", "require_approval", "max_calls"}
 _TOP_KEYS = {"roles"}
 
 
@@ -43,6 +44,8 @@ class ToolRule:
     # arg name -> list of regexes the value must NOT match
     deny_args: dict[str, list[str]] = field(default_factory=dict)
     require_approval: bool = False
+    # most times this tool may run for this role in one gateway session; None = no limit
+    max_calls: int | None = None
 
 
 def _parse_arg_map(role: str, tool: str, key: str, value: Any) -> dict[str, list[str]]:
@@ -70,6 +73,9 @@ def _parse_rule(role: str, raw: Any) -> ToolRule:
     require_approval = raw.get("require_approval", False)
     if not isinstance(require_approval, bool):
         raise PolicyError(f"role '{role}'/{tool}: 'require_approval' must be true or false")
+    max_calls = raw.get("max_calls")
+    if max_calls is not None and (isinstance(max_calls, bool) or not isinstance(max_calls, int) or max_calls < 1):
+        raise PolicyError(f"role '{role}'/{tool}: 'max_calls' must be a whole number of at least 1")
     deny_args = _parse_arg_map(role, tool, "deny_args", raw.get("deny_args"))
     for arg, patterns in deny_args.items():
         for pat in patterns:
@@ -82,6 +88,7 @@ def _parse_rule(role: str, raw: Any) -> ToolRule:
         allow_args=_parse_arg_map(role, tool, "allow_args", raw.get("allow_args")),
         deny_args=deny_args,
         require_approval=require_approval,
+        max_calls=max_calls,
     )
 
 
@@ -119,6 +126,10 @@ class Policy:
     def load(cls, path: str | Path) -> "Policy":
         with open(path, encoding="utf-8") as fh:
             return cls.from_dict(yaml.safe_load(fh) or {})
+
+    def rule_for(self, role: str, tool: str) -> ToolRule | None:
+        """The rule that grants `tool` to `role`, or None if there is none."""
+        return next((r for r in self.roles.get(role, []) if r.tool == tool), None)
 
     def evaluate(self, role: str, tool: str, args: dict[str, Any]) -> Decision:
         rules = self.roles.get(role)

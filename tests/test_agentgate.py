@@ -194,3 +194,88 @@ def test_audit_log_refuses_to_resume_broken_chain(tmp_path):
     p.write_text("\n".join(lines) + "\n")
     with pytest.raises(AuditLogError):
         AuditLog(p)
+
+
+LIMITED = Policy.from_dict({
+    "roles": {
+        "agent": [
+            {"tool": "search", "max_calls": 2},
+            {"tool": "send_email", "require_approval": True, "max_calls": 1},
+            {"tool": "read_file", "allow_args": {"path": ["docs/*"]}, "max_calls": 1},
+        ],
+        "other": [{"tool": "search", "max_calls": 2}],
+    }
+})
+LIMITED_TOOLS = {
+    "search": lambda q: f"found {q}",
+    "send_email": lambda to: f"sent {to}",
+    "read_file": lambda path: f"read {path}",
+}
+
+
+def test_call_limit_blocks_after_max_calls(log):
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log)
+    gw.call("agent", "search", {"q": "a"})
+    gw.call("agent", "search", {"q": "b"})
+    with pytest.raises(ToolCallBlocked, match="call limit reached"):
+        gw.call("agent", "search", {"q": "c"})
+    assert gw.call_count("agent", "search") == 2
+    entries = [json.loads(l) for l in log.path.read_text().splitlines()]
+    assert entries[-1]["outcome"] == "deny" and "call limit" in entries[-1]["reason"]
+
+
+def test_call_limit_is_per_role_and_tool(log):
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log)
+    gw.call("agent", "search", {"q": "a"})
+    gw.call("agent", "search", {"q": "b"})
+    assert gw.call("other", "search", {"q": "a"}) == "found a"
+    assert gw.call("agent", "read_file", {"path": "docs/x"}) == "read docs/x"
+
+
+def test_denied_calls_do_not_use_up_the_limit(log):
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log)
+    with pytest.raises(ToolCallBlocked, match="outside allowed scope"):
+        gw.call("agent", "read_file", {"path": "src/secret"})
+    assert gw.call_count("agent", "read_file") == 0
+    assert gw.call("agent", "read_file", {"path": "docs/a"}) == "read docs/a"
+
+
+def test_call_limit_checked_before_asking_approver(log):
+    asked = []
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log, approver=lambda *a: asked.append(a) or True)
+    gw.call("agent", "send_email", {"to": "a@example.com"})
+    with pytest.raises(ToolCallBlocked, match="call limit reached"):
+        gw.call("agent", "send_email", {"to": "b@example.com"})
+    assert len(asked) == 1
+
+
+def test_refused_approval_does_not_use_up_the_limit(log):
+    answers = iter([False, True])
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log, approver=lambda *a: next(answers))
+    with pytest.raises(ToolCallBlocked, match="approval refused"):
+        gw.call("agent", "send_email", {"to": "a@example.com"})
+    assert gw.call("agent", "send_email", {"to": "a@example.com"}) == "sent a@example.com"
+
+
+def test_tool_error_still_counts_against_the_limit(log):
+    def broken(q):
+        raise OSError("down")
+    gw = Gateway(LIMITED, {**LIMITED_TOOLS, "search": broken}, log)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            gw.call("agent", "search", {"q": "a"})
+    with pytest.raises(ToolCallBlocked, match="call limit reached"):
+        gw.call("agent", "search", {"q": "a"})
+
+
+def test_reset_call_counts_starts_a_new_session(log):
+    gw = Gateway(LIMITED, LIMITED_TOOLS, log)
+    gw.call("agent", "read_file", {"path": "docs/a"})
+    gw.reset_call_counts()
+    assert gw.call("agent", "read_file", {"path": "docs/a"}) == "read docs/a"
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, "3", True])
+def test_invalid_max_calls_is_rejected(value):
+    with pytest.raises(PolicyError, match="max_calls"):
+        Policy.from_dict({"roles": {"a": [{"tool": "x", "max_calls": value}]}})

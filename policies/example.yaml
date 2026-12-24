@@ -7,10 +7,12 @@ roles:
       deny_args:
         path: ["\\.\\.", "\\.env", "secret", "id_rsa"]
     - tool: search_tickets
+      max_calls: 50
     - tool: send_email
       allow_args:
         to: ["*@example.com"]
       require_approval: true
+      max_calls: 5
   analyst:
     - tool: read_file
       allow_args:
